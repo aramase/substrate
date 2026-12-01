@@ -163,7 +163,7 @@ func (e *Env) prepareMicroVMDeps(ctx context.Context) (*microVMPrepared, error) 
 		}
 		if needAssemble {
 			log.Infof("Assembling microVM assets into %s (arch=%s)...", outDir, arch)
-			if err := assembleMicroVMAssets(ctx, defaultMicroVMReleaseBaseURL, outDir, arch, defaultKataVersion, defaultCloudHypervisorVersion, digests[arch]); err != nil {
+			if err := assembleMicroVMAssets(ctx, defaultMicroVMReleaseBaseURL, outDir, arch, defaultKataVersion, defaultCloudHypervisorVersion, digests[arch], defaultDownloadRetry); err != nil {
 				return nil, err
 			}
 		} else {
@@ -392,7 +392,7 @@ func microvmAssetsNeedAssemble(outDir, wantStamp string, digests map[string]stri
 // assembleMicroVMAssets downloads the Kata static tarball and Cloud Hypervisor
 // binary for arch from releaseBaseURL into outDir, verifies the SHA-256 digests
 // against digests, and writes the .asset-versions stamp last.
-func assembleMicroVMAssets(ctx context.Context, releaseBaseURL, outDir, arch, kataVer, chVer string, digests map[string]string) error {
+func assembleMicroVMAssets(ctx context.Context, releaseBaseURL, outDir, arch, kataVer, chVer string, digests map[string]string, retry downloadRetry) error {
 	chAsset, err := cloudHypervisorAssetName(arch)
 	if err != nil {
 		return err
@@ -416,14 +416,14 @@ func assembleMicroVMAssets(ctx context.Context, releaseBaseURL, outDir, arch, ka
 	kataURL := fmt.Sprintf("%s/kata-containers/kata-containers/releases/download/%s/kata-static-%s-%s.tar.zst",
 		baseURL, kataVer, kataVer, arch)
 	log.Infof(">> Downloading kata-static %s (%s)...", kataVer, arch)
-	if err := downloadAndExtractKataAssets(ctx, kataURL, workDir, outDir); err != nil {
+	if err := downloadAndExtractKataAssets(ctx, kataURL, workDir, outDir, retry); err != nil {
 		return err
 	}
 
 	chURL := fmt.Sprintf("%s/cloud-hypervisor/cloud-hypervisor/releases/download/%s/%s", baseURL, chVer, chAsset)
 	log.Infof(">> Downloading cloud-hypervisor %s (%s)...", chVer, chAsset)
 	chTmp := filepath.Join(workDir, "cloud-hypervisor")
-	if err := downloadToFile(ctx, chURL, chTmp, 0o755); err != nil {
+	if err := downloadToFile(ctx, chURL, chTmp, 0o755, retry); err != nil {
 		return err
 	}
 	if err := os.Rename(chTmp, filepath.Join(outDir, "cloud-hypervisor")); err != nil {
@@ -443,19 +443,12 @@ func assembleMicroVMAssets(ctx context.Context, releaseBaseURL, outDir, arch, ka
 	return nil
 }
 
-func downloadAndExtractKataAssets(ctx context.Context, kataURL, workDir, outDir string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, kataURL, nil)
+func downloadAndExtractKataAssets(ctx context.Context, kataURL, workDir, outDir string, retry downloadRetry) error {
+	resp, err := getReleaseAsset(ctx, kataURL, retry)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("while downloading %s: %w", kataURL, err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("while downloading %s: unexpected HTTP status %s", kataURL, resp.Status)
-	}
 
 	links, err := extractKataTarZst(ctx, resp.Body, workDir)
 	if err != nil {
@@ -580,20 +573,84 @@ func writeStreamToFile(dstPath string, mode fs.FileMode, r io.Reader) error {
 	return closeErr
 }
 
-func downloadToFile(ctx context.Context, url, dstPath string, mode fs.FileMode) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func downloadToFile(ctx context.Context, url, dstPath string, mode fs.FileMode, retry downloadRetry) error {
+	resp, err := getReleaseAsset(ctx, url, retry)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("while downloading %s: %w", url, err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("while downloading %s: unexpected HTTP status %s", url, resp.Status)
-	}
 	return writeStreamToFile(dstPath, mode, resp.Body)
+}
+
+// downloadRetry is the backoff for release-asset GETs. The delay starts at
+// initial and doubles up to max. Retries stop when the next wait would pass
+// budget.
+type downloadRetry struct {
+	initial, max, budget time.Duration
+}
+
+// defaultDownloadRetry outlasts github.com caching a redirect to an expired
+// signed link, which it can do for a few minutes.
+var defaultDownloadRetry = downloadRetry{
+	initial: 2 * time.Second,
+	max:     30 * time.Second,
+	budget:  5 * time.Minute,
+}
+
+// statusLinkExpired is what release-assets.githubusercontent.com answers when
+// github.com redirects to a signed link that has expired ("618 jwt:expired").
+const statusLinkExpired = 618
+
+// retryableDownloadStatus reports whether a new request may get a different
+// answer.
+func retryableDownloadStatus(code int) bool {
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests ||
+		code == statusLinkExpired || (code >= 500 && code <= 599)
+}
+
+// getReleaseAsset GETs url and returns the response once it is 200 OK. It
+// retries network errors and retryableDownloadStatus codes with a new request
+// to url, so github.com issues a new redirect each time. The caller closes the
+// body.
+func getReleaseAsset(ctx context.Context, url string, retry downloadRetry) (*http.Response, error) {
+	start := time.Now()
+	delay := retry.initial
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, fmt.Errorf("while downloading %s: %w", url, ctxErr)
+			}
+			err = fmt.Errorf("while downloading %s: %w", url, err)
+		} else {
+			if resp.StatusCode == http.StatusOK {
+				return resp, nil
+			}
+			// Drain a little so the connection can be reused.
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			err = fmt.Errorf("while downloading %s: unexpected HTTP status %s", url, resp.Status)
+			if !retryableDownloadStatus(resp.StatusCode) {
+				return nil, err
+			}
+		}
+		if time.Since(start)+delay > retry.budget {
+			return nil, fmt.Errorf("%w (gave up after %d attempts in %s)", err, attempt, time.Since(start).Round(time.Second))
+		}
+		log.Infof("   %v; retrying in %s", err, delay)
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, fmt.Errorf("while downloading %s: %w", url, ctx.Err())
+		case <-t.C:
+		}
+		delay = min(2*delay, retry.max)
+	}
 }
 
 func (e *Env) stageMicroVMAssetsToRustfs(ctx context.Context, bucket string, digests map[string]map[string]string) error {

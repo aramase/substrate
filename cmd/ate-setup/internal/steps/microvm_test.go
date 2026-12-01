@@ -29,7 +29,10 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	appsv1 "k8s.io/api/apps/v1"
@@ -336,7 +339,7 @@ func TestAssembleMicroVMAssets(t *testing.T) {
 	baseURL := serveFakeReleases(t, validKataArchive(t, virtiofsdBody), chBody, false)
 
 	outDir := t.TempDir()
-	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.3.1", "v53.0", digests); err != nil {
+	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.3.1", "v53.0", digests, fastDownloadRetry); err != nil {
 		t.Fatalf("assembleMicroVMAssets() = %v", err)
 	}
 
@@ -385,7 +388,7 @@ func TestAssembleMicroVMAssetsClearsStampOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.3.1", "v53.0", testAssetDigests()); err == nil {
+	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.3.1", "v53.0", testAssetDigests(), fastDownloadRetry); err == nil {
 		t.Fatal("assembleMicroVMAssets() succeeded when cloud-hypervisor download aborted mid-stream")
 	}
 	if _, err := os.Stat(stampPath); !errors.Is(err, os.ErrNotExist) {
@@ -402,7 +405,7 @@ func TestAssembleMicroVMAssetsRejectsDigestMismatchBeforeStamping(t *testing.T) 
 	baseURL := serveFakeReleases(t, validKataArchive(t, "bad-virtiofsd-bytes"), "ch", false)
 
 	outDir := t.TempDir()
-	err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.3.1", "v53.0", testAssetDigests())
+	err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.3.1", "v53.0", testAssetDigests(), fastDownloadRetry)
 	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
 		t.Fatalf("assembleMicroVMAssets() = %v, want sha256 mismatch error", err)
 	}
@@ -838,5 +841,179 @@ func TestMicroVMDepsStepsAreSeparableFromContext(t *testing.T) {
 	}
 	if err := env.applyMicroVMSandboxConfig(ctx, &microVMPrepared{}); err == nil {
 		t.Error("applyMicroVMSandboxConfig() with a cancelled context = nil, want an error")
+	}
+}
+
+func TestAssembleMicroVMAssetsRetriesExpiredLink(t *testing.T) {
+	silenceStepLog(t)
+
+	const virtiofsdBody = "fake-virtiofsd-binary"
+	const chBody = "fake-cloud-hypervisor-binary"
+	digests := map[string]string{
+		"cloud-hypervisor": sha256HexString(chBody),
+		"virtiofsd":        sha256HexString(virtiofsdBody),
+		"vmlinux":          sha256HexString("fake-kernel-bytes"),
+		"rootfs.img":       sha256HexString("fake-rootfs-bytes"),
+	}
+	release := serveFakeReleases(t, validKataArchive(t, virtiofsdBody), chBody, false)
+	// Each asset's first request is redirected to an expired link.
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/expired" {
+			w.WriteHeader(618)
+			_, _ = io.WriteString(w, "618 jwt:expired")
+			return
+		}
+		mu.Lock()
+		first := !seen[r.URL.Path]
+		seen[r.URL.Path] = true
+		mu.Unlock()
+		if first {
+			http.Redirect(w, r, "/expired", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, release+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	outDir := t.TempDir()
+	if err := assembleMicroVMAssets(t.Context(), srv.URL, outDir, "amd64", "4.3.1", "v53.0", digests, fastDownloadRetry); err != nil {
+		t.Fatalf("assembleMicroVMAssets() = %v", err)
+	}
+	if len(seen) != 2 {
+		t.Errorf("requested paths = %v, want kata-static and cloud-hypervisor", seen)
+	}
+}
+
+var fastDownloadRetry = downloadRetry{initial: time.Millisecond, max: 2 * time.Millisecond, budget: time.Minute}
+
+func TestGetReleaseAsset(t *testing.T) {
+	silenceStepLog(t)
+
+	tests := []struct {
+		name string
+		// fail answers request n (from 1) with this status while non-zero;
+		// -1 drops the connection.
+		fail         func(n int) int
+		retry        downloadRetry
+		wantErr      string
+		wantRequests int
+	}{
+		{
+			name:         "expired link then ok",
+			fail:         func(n int) int { return map[int]int{1: 618}[n] },
+			retry:        fastDownloadRetry,
+			wantRequests: 2,
+		},
+		{
+			name:         "transient statuses then ok",
+			fail:         func(n int) int { return map[int]int{1: 408, 2: 429, 3: 500, 4: 503}[n] },
+			retry:        fastDownloadRetry,
+			wantRequests: 5,
+		},
+		{
+			name:         "dropped connection then ok",
+			fail:         func(n int) int { return map[int]int{1: -1}[n] },
+			retry:        fastDownloadRetry,
+			wantRequests: 2,
+		},
+		{
+			name:         "not found fails at once",
+			fail:         func(int) int { return http.StatusNotFound },
+			retry:        fastDownloadRetry,
+			wantErr:      "unexpected HTTP status 404",
+			wantRequests: 1,
+		},
+		{
+			name:         "persistent expired link fails after budget",
+			fail:         func(int) int { return 618 },
+			retry:        downloadRetry{initial: time.Millisecond, max: time.Millisecond, budget: 50 * time.Millisecond},
+			wantErr:      "unexpected HTTP status 618",
+			wantRequests: -1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/signed" {
+					switch code := tc.fail(int(requests.Load())); code {
+					case 0:
+						_, _ = io.WriteString(w, "asset")
+					case -1:
+						panic(http.ErrAbortHandler)
+					default:
+						w.WriteHeader(code)
+					}
+					return
+				}
+				requests.Add(1)
+				http.Redirect(w, r, "/signed", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+
+			resp, err := getReleaseAsset(t.Context(), srv.URL+"/asset", tc.retry)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("getReleaseAsset() error = %v, want it to contain %q", err, tc.wantErr)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("getReleaseAsset() = %v", err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil || string(body) != "asset" {
+					t.Fatalf("body = %q, %v; want %q", body, err, "asset")
+				}
+			}
+			got := int(requests.Load())
+			if tc.wantRequests == -1 {
+				if got < 2 {
+					t.Errorf("requests = %d, want retries before giving up", got)
+				}
+			} else if got != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", got, tc.wantRequests)
+			}
+		})
+	}
+}
+
+// cancelOnWrite cancels a context when the retry log line is written, which
+// happens just before getReleaseAsset waits.
+type cancelOnWrite struct {
+	cancel context.CancelFunc
+	buf    bytes.Buffer
+}
+
+func (w *cancelOnWrite) Write(p []byte) (int, error) {
+	w.cancel()
+	return w.buf.Write(p)
+}
+
+func TestGetReleaseAssetStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	logw := &cancelOnWrite{cancel: cancel}
+	log.SetOutput(logw)
+	t.Cleanup(func() { log.SetOutput(os.Stdout) })
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(618)
+	}))
+	t.Cleanup(srv.Close)
+
+	retry := downloadRetry{initial: time.Hour, max: time.Hour, budget: 24 * time.Hour}
+	_, err := getReleaseAsset(ctx, srv.URL, retry)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("getReleaseAsset() error = %v, want context.Canceled", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("requests = %d, want 1", got)
+	}
+	if got := logw.buf.String(); !strings.Contains(got, "unexpected HTTP status 618") || !strings.Contains(got, "retrying in 1h0m0s") {
+		t.Errorf("retry log = %q, want the status and delay", got)
 	}
 }
