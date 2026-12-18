@@ -37,7 +37,7 @@ Set `<tag>` to the release tag of your checkout, for example `v1.1.0`. The image
 
 1. Prepare PostgreSQL, and create its connection Secrets in the release namespace. See "PostgreSQL setup".
 2. Prepare the object store. Put the `objectStorePlugin` values for it in `object-store.yaml`. See "Object store".
-3. Install the chart:
+3. Install the chart. This command uses the in-tree plugin on GCS. For the Azure Blob plugin, use the command in "Object store".
 
 ```bash
 helm upgrade --install substrate ./charts/substrate \
@@ -159,11 +159,27 @@ The chart does not include an object store. The object-store plugin, a sidecar o
 - `objectStorePlugin.credentialsSecret`: a Secret whose keys the plugin gets as environment variables, such as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
 - `objectStorePlugin.transferServiceAccount`: on GCS, the Google service account that the plugin impersonates for actor-scoped snapshot transfers. The render fails on GCS when it is empty. The chart reads the backend from `objectStorePlugin.extraEnv` only, so set `ATE_STORAGE_BACKEND` there and not in the Secret. S3 does not use this value.
 
-`ateApi.snapshotLocation` names the bucket, as `gs://<bucket>/<prefix>` for both backends.
+`ateApi.snapshotLocation` names the bucket. The in-tree plugin takes `gs://<bucket>/<prefix>` for both backends. With `objectStorePlugin.image` set, use the scheme that the plugin serves, such as `azblob://`.
 
-For workload identity that reads ServiceAccount annotations, such as EKS IAM roles for service accounts, set `atelet.serviceAccount.annotations` and `ateApi.serviceAccount.annotations`. The pods get the identity when they start, so restart atelet and ate-api-server after you change the annotations. GKE Workload Identity Federation needs no annotations: grant access to the ServiceAccounts as IAM principals. For workload identity that also needs pod labels, such as Azure Workload Identity, set `atelet.podLabels` and `ateApi.podLabels`.
+For workload identity that reads ServiceAccount annotations, such as EKS IAM roles for service accounts, set `atelet.serviceAccount.annotations` and `ateApi.serviceAccount.annotations`. The pods get the identity when they start, so restart atelet and ate-api-server after you change the annotations. GKE Workload Identity Federation needs no annotations: grant access to the ServiceAccounts as IAM principals. For Azure Workload Identity, project the ServiceAccount token into the plugin as [`values-object-store-plugin-example.yaml`](values-object-store-plugin-example.yaml) does. The Azure Workload Identity webhook rewrites the pods' podCertificate volumes.
 
-To run another plugin, set `objectStorePlugin.image`, and set `objectStorePlugin.node.args`, `objectStorePlugin.node.startupProbe`, `objectStorePlugin.control.args` and `objectStorePlugin.control.startupProbe`. Empty args and probes use the ones of the in-tree plugin. The chart owns the socket: the plugin must serve the `objectstore.v1` API on `/run/objectstore-plugin/node.sock` in the atelet pods and on `/run/objectstore-plugin/control.sock` in the API server pods. `objectStorePlugin.extraVolumes` and `objectStorePlugin.extraVolumeMounts` add volumes for the plugin.
+To run another plugin, set `objectStorePlugin.image`, and set `objectStorePlugin.node.args`, `objectStorePlugin.node.startupProbe`, `objectStorePlugin.control.args` and `objectStorePlugin.control.startupProbe`. Empty args and probes use the ones of the in-tree plugin. The chart owns the socket: the plugin must serve the `objectstore.v1` API on `/run/objectstore-plugin/node.sock` in the atelet pods and on `/run/objectstore-plugin/control.sock` in the API server pods. `objectStorePlugin.extraVolumes` and `objectStorePlugin.extraVolumeMounts` add volumes for the plugin. [Object Store Plugin Sidecar](../../docs/reference/object-store-plugin-sidecar.md) lists what the chart guarantees such a plugin. [`values-object-store-plugin-example.yaml`](values-object-store-plugin-example.yaml) installs the [Azure Blob plugin](https://github.com/agent-substrate-plugins/objectstore-azure-blob).
+
+To install the Azure Blob plugin, copy the example to `azure-blob.yaml` and replace its placeholders. The file sets `ateApi.snapshotLocation`, and `objectStorePlugin.transferServiceAccount` applies to GCS only, so leave out both of their `--set` flags from the install command:
+
+```bash
+helm upgrade --install substrate ./charts/substrate \
+  --namespace ate-system --create-namespace \
+  --wait --wait-for-jobs \
+  -f azure-blob.yaml \
+  --set image.tag=<tag> \
+  --set bootstrap.createKeyPools=true \
+  --set bootstrap.createAuthConfig=true \
+  --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
+  --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
+```
+
+A `--set` overrides every values file, so `--set ateApi.snapshotLocation=gs://<bucket>/` would replace the Azure location. If you also install with a copy of `values-example.yaml`, put it before `azure-blob.yaml`, because a later `-f` file wins.
 
 For development, [`examples/substrate-dev`](../../examples/substrate-dev/README.md) deploys RustFS next to the chart.
 
@@ -219,6 +235,8 @@ go run ./cmd/ate-setup deploy sandboxconfig --sandbox-classes=microvm
 
 It assembles and verifies the assets, uploads them, and applies the same `microvm` SandboxConfig. On kind it uploads to the RustFS bucket, so set `assetBucket: s3://ate-snapshots`. Elsewhere it uploads to `<bucket>-assets` in GCS, where `<bucket>` is its `--storage-bucket-name`, so set `assetBucket: gs://<bucket>-assets`.
 
+With `objectStorePlugin.image` set, `assetBucket` can be a `<scheme>://<bucket>[/<prefix>]` that your plugin serves. The scheme and bucket are lowercase. Each prefix segment has only letters, digits, `.`, `_` and `-`, and is not `.` or `..`. The URL is at most 1962 characters. `ate-setup` cannot upload there, so upload the assets yourself, as [microVM assets](../../docs/reference/object-store-plugin-sidecar.md#microvm-assets) shows.
+
 In the default `createIfMissing` mode, the bootstrap Job keeps a `microvm` SandboxConfig that `ate-setup` applied.
 
 `ate-setup deploy sandboxconfig` also applies the `sandboxconfig-assets` ValidatingAdmissionPolicy and binding, with server-side apply. After it runs, Helm and `ate-setup` both manage these objects. A later `helm upgrade` that changes them can then fail with a field conflict.
@@ -259,6 +277,8 @@ helm template substrate ./charts/substrate --namespace ate-system \
   --set ateApi.snapshotLocation=gs://<bucket>/ \
   --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com
 ```
+
+For the Azure Blob plugin, replace the last two `--set` flags with `-f azure-blob.yaml`, as in "Object store".
 
 ## Values
 

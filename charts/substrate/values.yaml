@@ -240,9 +240,10 @@ sandboxConfigs:
     # -- Required with microVM. Bucket that holds the microVM assets, as
     # `s3://<bucket>` or `gs://<bucket>`. atelet fetches them from
     # `microvm-assets/`. Use the scheme of the object store that the atelet
-    # object-store plugin serves. With `objectStorePlugin.image` set, any
+    # object-store plugin serves. With `objectStorePlugin.image` set, a
     # `<scheme>://<bucket>[/<prefix>]` that the plugin serves, outside every
-    # snapshot location.
+    # snapshot location: lowercase scheme and bucket, prefix segments of
+    # letters, digits, `.`, `_` and `-`, at most 1962 characters.
     assetBucket: ""
   validation:
     # -- Render the `sandboxconfig-assets` ValidatingAdmissionPolicy and its

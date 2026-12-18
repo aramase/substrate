@@ -1,0 +1,97 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# An example values file for an out-of-tree object-store plugin: the Azure Blob
+# plugin from github.com/agent-substrate-plugins/objectstore-azure-blob. Helm
+# does not load it. Replace the placeholders. To use it with values-example.yaml,
+# pass it after that file, so its snapshotLocation wins. docs/reference/object-store-plugin-sidecar.md lists what the
+# chart guarantees a plugin.
+#
+# The plugin authenticates with Microsoft Entra workload identity only. Create a
+# user-assigned managed identity with a federated credential for each of the
+# atelet and ate-api-server ServiceAccounts. Grant it Storage Blob Data
+# Contributor on the snapshot container and Storage Blob Data Reader on the
+# asset container.
+
+ateApi:
+  # A container that the plugin's --containers names.
+  snapshotLocation: azblob://snapshots/substrate/
+
+objectStorePlugin:
+  # The digest reference that the plugin's `make build-image` prints.
+  image: registry.example.com/azure-blob-objectstore-plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # The plugin reads these, and the projected token below, for workload
+  # identity.
+  extraEnv:
+  - name: AZURE_CLIENT_ID
+    value: 00000000-0000-0000-0000-000000000000
+  - name: AZURE_TENANT_ID
+    value: 00000000-0000-0000-0000-000000000000
+  - name: AZURE_FEDERATED_TOKEN_FILE
+    value: /var/run/secrets/azure/tokens/azure-identity-token
+  # The token is projected here and not by the Azure Workload Identity webhook,
+  # because the webhook rewrites the pods' podCertificate volumes.
+  extraVolumes:
+  - name: azure-identity-token
+    projected:
+      sources:
+      - serviceAccountToken:
+          audience: api://AzureADTokenExchange
+          expirationSeconds: 3600
+          path: azure-identity-token
+  extraVolumeMounts:
+  - name: azure-identity-token
+    mountPath: /var/run/secrets/azure/tokens
+    readOnly: true
+  control:
+    args:
+    - control
+    - --socket=/run/objectstore-plugin/control.sock
+    - --account-url=https://myaccount.blob.core.windows.net
+    - --containers=snapshots
+    startupProbe:
+      exec:
+        command:
+        - /ko-app/azure-blob-objectstore-plugin
+        - healthcheck
+        - --socket=/run/objectstore-plugin/control.sock
+      periodSeconds: 2
+      failureThreshold: 30
+  node:
+    args:
+    - node
+    - --socket=/run/objectstore-plugin/node.sock
+    - --root=/var/lib/ate
+    - --account-url=https://myaccount.blob.core.windows.net
+    - --containers=snapshots
+    # The plugin serves the microVM assets from this container, which holds no
+    # snapshots.
+    - --asset-containers=assets
+    - --asset-staging-dir=/var/lib/objectstore-plugin/asset-staging
+    - --asset-staging-capacity=8Gi
+    startupProbe:
+      exec:
+        command:
+        - /ko-app/azure-blob-objectstore-plugin
+        - healthcheck
+        - --socket=/run/objectstore-plugin/node.sock
+      periodSeconds: 2
+      failureThreshold: 30
+
+sandboxConfigs:
+  microvm:
+    enabled: true
+    # The plugin serves native blob URLs. Upload the assets to
+    # <assetBucket>/microvm-assets/<arch>/<sha256>.
+    assetBucket: https://myaccount.blob.core.windows.net/assets
