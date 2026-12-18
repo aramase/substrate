@@ -26,9 +26,21 @@ applies these after the SandboxConfig CRD exists.
 {{- end }}
 {{- if .Values.sandboxConfigs.microvm.enabled }}
 {{- $bucket := .Values.sandboxConfigs.microvm.assetBucket }}
+{{- if .Values.objectStorePlugin.image }}
+{{- /*
+A custom plugin serves its own schemes, so check only the syntax. The value
+goes into quoted YAML below, so allow no quote, backslash, whitespace, port,
+userinfo, query or fragment. The CRD caps each URL at 2048 characters, and
+the template appends 86: /microvm-assets/<arch>/<sha256>.
+*/}}
+{{- if or (not (regexMatch "^[a-z][a-z0-9+.-]*://[a-z0-9]([a-z0-9._-]*[a-z0-9])?(/[A-Za-z0-9._-]+)*$" $bucket)) (regexMatch `/\.\.?(/|$)` $bucket) (gt (len $bucket) 1962) }}
+{{- fail "sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set" }}
+{{- end }}
+{{- else }}
 {{- /* The name goes into quoted YAML below, so allow only what S3 and GCS bucket names share. */}}
 {{- if not (regexMatch "^(s3|gs)://[a-z0-9][a-z0-9._-]*[a-z0-9]$" $bucket) }}
 {{- fail "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled" }}
+{{- end }}
 {{- end }}
 {{- $url := splitList "://" $bucket }}
 {{- /* files/sandboxconfig-microvm.yaml.tmpl is manifests/ate-install/sandboxconfig-microvm.yaml.tmpl, copied by hack/update/chart-files.sh. */}}

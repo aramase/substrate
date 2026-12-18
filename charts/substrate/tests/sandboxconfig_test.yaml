@@ -65,3 +65,169 @@ tests:
   asserts:
   - failedTemplate:
       errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled
+- it: rejects a plugin-served asset location with the in-tree plugin
+  set:
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: https://acct.blob.core.windows.net/assets
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled
+- it: points the microVM assets at a location that a custom plugin serves
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: https://acct.blob.core.windows.net/assets
+  asserts:
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'url: "https://acct\.blob\.core\.windows\.net/assets/microvm-assets/amd64/[0-9a-f]{64}"'
+  - notMatchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'url: "[a-z]+://[^"]*//'
+- it: keeps a mixed-case prefix of a custom plugin's asset location
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: azblob://assets/Guest_v1.2/x-y
+  asserts:
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'url: "azblob://assets/Guest_v1\.2/x-y/microvm-assets/arm64/[0-9a-f]{64}"'
+- it: accepts the in-tree forms with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: gs://bucket
+  asserts:
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'url: "gs://bucket/microvm-assets/amd64/[0-9a-f]{64}"'
+- it: accepts an underscore in the bucket name with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: gs://my_assets
+  asserts:
+  - matchRegex:
+      path: data["microvm.yaml"]
+      pattern: 'url: "gs://my_assets/microvm-assets/amd64/[0-9a-f]{64}"'
+- it: rejects an underscore at the end of the bucket name with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: gs://assets_
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an empty asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: ''
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an asset location without a scheme with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'acct.blob.core.windows.net/assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects a quote in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct/assets"x'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects a trailing slash in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct/assets/'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an empty segment in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct//assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects a .. segment in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct/assets/../snapshots'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects a . segment in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct/./assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects a port in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct:10000/assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects a query in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://acct/assets?sv=1'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects userinfo in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://user@acct/assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an uppercase scheme in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'HTTPS://acct/assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an uppercase host in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https://Acct/assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an empty host in the asset location with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'https:///assets'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
+- it: rejects an asset location longer than the URL limit allows with a custom plugin
+  set:
+    objectStorePlugin.image: registry.example/plugin@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 's3://b/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be <scheme>://<bucket>[/<prefix>], in lowercase except the prefix, with no empty, . or .. segment, and at most 1962 characters, when objectStorePlugin.image is set
